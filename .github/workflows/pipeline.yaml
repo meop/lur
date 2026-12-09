@@ -1,0 +1,168 @@
+---
+name: Pipeline
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - '**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      new_version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check for version tag
+        id: check
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          echo "Target version: $VERSION"
+          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
+            echo "Tag v$VERSION already exists. Skipping release steps."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag v$VERSION does not exist. Triggering release pipeline."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+  validate:
+    name: Validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --check
+      - name: Markdown format check
+        uses: dprint/check@v2.6
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
+  target:
+    name: Target (${{ matrix.artifact }})
+    needs: [ version ]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: windows-aarch64
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            artifact: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE: ${{ github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - name: Lint
+        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Test
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build
+        if: env.RELEASE == 'true'
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        run: |
+          $VERSION = "${{ needs.version.outputs.new_version }}"
+          $ARTIFACT = "lur-$VERSION-${{ matrix.artifact }}"
+          New-Item -ItemType Directory -Path "dist/$ARTIFACT" -Force | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/lur.exe" "dist/$ARTIFACT/"
+          Copy-Item "LICENSE" "dist/$ARTIFACT/"
+          Compress-Archive -Path "dist/$ARTIFACT" -DestinationPath "dist/$ARTIFACT.zip"
+      - name: Upload artifact
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: lur-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}
+          path: dist/lur-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}.*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [ version, validate, target ]
+    if: github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Import GPG key
+        id: import_gpg
+        uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          git_user_signingkey: true
+          git_tag_gpgsign: true
+      - name: Generate and sign checksums
+        working-directory: dist
+        run: |
+          LC_ALL=C sha256sum -- * > SHA256SUMS
+          gpg --batch --yes \
+            --local-user '${{ steps.import_gpg.outputs.fingerprint }}' \
+            --output SHA256SUMS.sig \
+            --detach-sign SHA256SUMS
+          gpg --batch --verify SHA256SUMS.sig SHA256SUMS
+      - name: Create signed tag
+        run: |
+          git tag -s "v${{ needs.version.outputs.new_version }}" -m "Release v${{ needs.version.outputs.new_version }}"
+          git push origin "v${{ needs.version.outputs.new_version }}"
+      - name: Create GitHub release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=${{ needs.version.outputs.new_version }}
+          # a version with a pre-release part (0.1.0-rc.1) is published as a prerelease
+          PRERELEASE=()
+          if [[ $VERSION == *-* ]]; then
+            PRERELEASE=(--prerelease)
+          fi
+          gh release create "v$VERSION" \
+            --title "v$VERSION" \
+            --generate-notes \
+            "${PRERELEASE[@]}" \
+            dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig

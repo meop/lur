@@ -1,0 +1,10 @@
+[package]
+name = "lur"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+if-addrs = "0.16"
+socket2 = { version = "0.6", features = ["all"] }
+gethostname = "1"
