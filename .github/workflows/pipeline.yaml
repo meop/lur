@@ -71,6 +71,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+            artifact: darwin-aarch64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            artifact: linux-aarch64
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            artifact: linux-x86_64
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             artifact: windows-aarch64
@@ -88,6 +97,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           components: clippy
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y musl-tools
       - name: Lint
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: Test
@@ -95,8 +107,18 @@ jobs:
       - name: Build
         if: env.RELEASE == 'true'
         run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Package
-        if: env.RELEASE == 'true'
+      - name: Package (Unix)
+        if: env.RELEASE == 'true' && runner.os != 'Windows'
+        shell: bash
+        run: |
+          VERSION=${{ needs.version.outputs.new_version }}
+          ARTIFACT=herald-$VERSION-${{ matrix.artifact }}
+          mkdir -p dist/$ARTIFACT
+          cp target/${{ matrix.target }}/release/herald dist/$ARTIFACT/
+          cp LICENSE dist/$ARTIFACT/
+          tar -czf dist/$ARTIFACT.tar.gz -C dist $ARTIFACT
+      - name: Package (Windows)
+        if: env.RELEASE == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $VERSION = "${{ needs.version.outputs.new_version }}"
@@ -165,4 +187,4 @@ jobs:
             --title "v$VERSION" \
             --generate-notes \
             "${PRERELEASE[@]}" \
-            dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/SHA256SUMS.sig

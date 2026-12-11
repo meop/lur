@@ -8,3 +8,6 @@ license = "MIT"
 if-addrs = "0.16"
 socket2 = { version = "0.6", features = ["all"] }
 gethostname = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

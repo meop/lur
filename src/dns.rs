@@ -1,4 +1,5 @@
-//! The one-shot query a legacy resolver sends, and the unicast reply RFC 6762 §6.7 owes it.
+//! The one-shot query a legacy resolver sends, and the unicast reply RFC 6762 §6.7 owes it; and which queries and
+//! responses a reflector carries.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -120,6 +121,80 @@ pub fn reply(query: &Query, host: &str, v4: &[Ipv4Addr], v6: &[Ipv6Addr]) -> Opt
         out.extend(data);
     }
     Some(out)
+}
+
+/// A query made fit to carry onto another network, and the names it asks: only when every question asks for the
+/// address of a host's `.local` name. The unicast-response bit is cleared, since a unicast answer would go to the host
+/// that carried the query, not to the one that asked it.
+pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
+    let header = packet.get(..12)?;
+    let flags = u16::from_be_bytes([header[2], header[3]]);
+    if flags & 0x8000 != 0 || flags & 0x7800 != 0 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([header[4], header[5]]);
+    if qdcount == 0 {
+        return None;
+    }
+    let mut out = packet.to_vec();
+    let mut names = Vec::new();
+    let mut at = 12;
+    for _ in 0..qdcount {
+        let (labels, next) = read_name(packet, at)?;
+        let fixed = packet.get(next..next + 4)?;
+        let qtype = u16::from_be_bytes([fixed[0], fixed[1]]);
+        let qclass = u16::from_be_bytes([fixed[2], fixed[3]]);
+        if qclass & 0x7fff != CLASS_IN || !matches!(qtype, TYPE_A | TYPE_AAAA | TYPE_ANY) {
+            return None;
+        }
+        names.push(host_name(&labels)?);
+        out[next + 2] &= 0x7f;
+        at = next + 4;
+    }
+    Some((out, names))
+}
+
+/// The host names a response gives an address for, among its answers and additional records.
+pub fn answered(packet: &[u8]) -> Option<Vec<String>> {
+    let header = packet.get(..12)?;
+    let flags = u16::from_be_bytes([header[2], header[3]]);
+    if flags & 0x8000 == 0 || flags & 0x7800 != 0 {
+        return None;
+    }
+    let count = |at: usize| u16::from_be_bytes([header[at], header[at + 1]]) as usize;
+    let mut at = 12;
+    for _ in 0..count(4) {
+        at = read_name(packet, at)?.1 + 4;
+    }
+    let mut names = Vec::new();
+    for _ in 0..count(6) + count(8) + count(10) {
+        let (labels, next) = read_name(packet, at)?;
+        let fixed = packet.get(next..next + 10)?;
+        let rtype = u16::from_be_bytes([fixed[0], fixed[1]]);
+        // the top bit of a record's class is mdns's cache-flush bit
+        let rclass = u16::from_be_bytes([fixed[2], fixed[3]]) & 0x7fff;
+        let len = u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
+        packet.get(next + 10..next + 10 + len)?;
+        if rclass == CLASS_IN
+            && matches!(rtype, TYPE_A | TYPE_AAAA)
+            && let Some(name) = host_name(&labels)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+        at = next + 10 + len;
+    }
+    Some(names)
+}
+
+// a host's .local name, in lower case
+fn host_name(labels: &[String]) -> Option<String> {
+    match labels {
+        [name, local] if local.eq_ignore_ascii_case("local") => {
+            Some(format!("{}.local", name.to_ascii_lowercase()))
+        }
+        _ => None,
+    }
 }
 
 fn is_host(labels: &[String], host: &str) -> bool {
@@ -255,6 +330,104 @@ mod tests {
                 qclass: 1
             }
         );
+    }
+
+    fn response(questions: &[&str], records: &[(&str, u16, u16, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(0u16.to_be_bytes());
+        out.extend(0x8400u16.to_be_bytes());
+        out.extend((questions.len() as u16).to_be_bytes());
+        out.extend((records.len() as u16).to_be_bytes());
+        out.extend([0, 0, 0, 0]);
+        for name in questions {
+            let labels: Vec<String> = name.split('.').map(String::from).collect();
+            write_name(&mut out, &labels);
+            out.extend([0, 1, 0, 1]);
+        }
+        for (name, rtype, rclass, data) in records {
+            let labels: Vec<String> = name.split('.').map(String::from).collect();
+            write_name(&mut out, &labels);
+            out.extend(rtype.to_be_bytes());
+            out.extend(rclass.to_be_bytes());
+            out.extend(120u32.to_be_bytes());
+            out.extend((data.len() as u16).to_be_bytes());
+            out.extend(*data);
+        }
+        out
+    }
+
+    #[test]
+    fn carries_address_questions_with_the_unicast_bit_cleared() {
+        let packet = query(
+            7,
+            &[
+                ("Stone.local", TYPE_A, 0x8001),
+                ("stone.local", TYPE_AAAA, 1),
+            ],
+        );
+        let (out, names) = carried_query(&packet).unwrap();
+        assert_eq!(names, ["stone.local", "stone.local"]);
+        let carried = parse(&out).unwrap();
+        assert_eq!(carried.id, 7);
+        assert!(carried.questions.iter().all(|q| q.qclass == 1));
+        assert_eq!(out.len(), packet.len());
+    }
+
+    #[test]
+    fn leaves_service_browsing_and_other_names_alone() {
+        for (name, qtype) in [
+            ("_delish._udp.local", 12),
+            ("stone.local", 16),
+            ("stone.lan", TYPE_A),
+            ("a.stone.local", TYPE_A),
+        ] {
+            assert_eq!(
+                carried_query(&query(1, &[(name, qtype, 1)])),
+                None,
+                "{name}"
+            );
+        }
+        let mixed = query(
+            1,
+            &[("stone.local", TYPE_A, 1), ("_delish._udp.local", 12, 1)],
+        );
+        assert_eq!(carried_query(&mixed), None);
+        assert_eq!(carried_query(&query(1, &[])), None);
+        let mut answer = query(1, &[("stone.local", TYPE_A, 1)]);
+        answer[2] = 0x84;
+        assert_eq!(carried_query(&answer), None);
+    }
+
+    #[test]
+    fn finds_the_hosts_a_response_gives_addresses_for() {
+        let packet = response(
+            &[],
+            &[
+                ("Stone.local", TYPE_A, 0x8001, &[192, 168, 0, 46]),
+                ("stone.local", TYPE_AAAA, 0x8001, &[0; 16]),
+                ("_delish._udp.local", 12, 1, &[0]),
+                ("glass.local", TYPE_A, 1, &[192, 168, 0, 47]),
+            ],
+        );
+        assert_eq!(answered(&packet).unwrap(), ["stone.local", "glass.local"]);
+    }
+
+    #[test]
+    fn skips_a_responses_questions_and_takes_no_queries() {
+        let packet = response(
+            &["stone.local"],
+            &[("stone.local", TYPE_A, 1, &[1, 2, 3, 4])],
+        );
+        assert_eq!(answered(&packet).unwrap(), ["stone.local"]);
+        assert_eq!(answered(&query(1, &[("stone.local", TYPE_A, 1)])), None);
+    }
+
+    #[test]
+    fn refuses_a_response_cut_short() {
+        let packet = response(&[], &[("stone.local", TYPE_A, 1, &[1, 2, 3, 4])]);
+        for len in 0..packet.len() {
+            assert_eq!(answered(&packet[..len]), None, "{len}");
+        }
     }
 
     #[test]

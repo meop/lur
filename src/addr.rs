@@ -1,9 +1,10 @@
-//! Which of this host's addresses answer a querier: those of the interface it asked on.
+//! This host's interfaces, and which of its addresses answer a querier: those of the interface it asked on.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Default)]
 pub struct Iface {
+    pub name: String,
     pub index: u32,
     pub v4: Vec<(Ipv4Addr, u8)>,
     pub v6: Vec<(Ipv6Addr, u8)>,
@@ -20,6 +21,7 @@ pub fn ifaces() -> Vec<Iface> {
             Some(at) => at,
             None => {
                 out.push(Iface {
+                    name: i.name.clone(),
                     index,
                     ..Default::default()
                 });
@@ -76,6 +78,7 @@ mod tests {
     fn lan() -> Vec<Iface> {
         vec![
             Iface {
+                name: "en0".into(),
                 index: 7,
                 v4: vec![(Ipv4Addr::new(192, 168, 0, 30), 24)],
                 v6: vec![
@@ -84,6 +87,7 @@ mod tests {
                 ],
             },
             Iface {
+                name: "lxcbr0".into(),
                 index: 9,
                 v4: vec![(Ipv4Addr::new(10, 0, 3, 5), 24)],
                 v6: vec![],

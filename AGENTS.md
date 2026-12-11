@@ -5,8 +5,11 @@
 - `src/main.rs`: picks the job from the first argument.
 - `src/respond.rs`: `herald respond`: the sockets (IPv4 and IPv6 on 5353, shared with the os responder), joining the
   group on each interface, and the receive loop.
-- `src/dns.rs`: parsing a query and building the legacy unicast reply (RFC 6762 §6.7).
-- `src/addr.rs`: this host's interfaces, and which addresses answer a given querier.
+- `src/reflect.rs`: `herald reflect`, unix only: each network's sockets, opened and closed as its interface comes and
+  goes, and the loop carrying questions out and answers in.
+- `src/dns.rs`: parsing a query and building the legacy unicast reply (RFC 6762 §6.7); which queries and responses
+  `reflect` carries.
+- `src/addr.rs`: this host's interfaces, by name and index, and which addresses answer a given querier.
 
 ## After every code change
 
@@ -22,8 +25,9 @@ cargo clippy --all-targets -- -D warnings
 
 `dprint fmt` formats the markdown, with the settings in `dprint.json`; CI runs `dprint check`.
 
-The code builds and its tests run on Linux too, and CI's Validate job runs them there. Releases are for Windows only:
-`respond` is the only job, and every other OS's responder already answers what it does.
+CI's Validate job runs the tests on Linux. Releases are for every target, macOS arm64, Linux arm64 and x86_64 (musl,
+static) and Windows arm64 and x86_64, though each job is for some: `respond` is for Windows, whose responder alone
+leaves its queries unanswered, and `reflect` is unix only.
 
 ## Comments
 
@@ -48,7 +52,7 @@ To cut a release: bump `version` in `Cargo.toml`, in the commit with the change 
 version with a pre-release part (`0.1.0-rc.1`) is published as a GitHub prerelease; one without, as a release.
 
 The CI pipeline (`.github/workflows/pipeline.yaml`) runs: Version check (skips the release steps if `v<version>` already
-exists), Validate (`cargo fmt --check`, `dprint check`, clippy and the tests, on Linux), and a Target job on a Windows
-x86_64 and a Windows arm64 runner: clippy, test, and, for a release, build and package. Then Publish, which signs
-`SHA256SUMS`, creates a GPG-signed tag `v<version>` and publishes the archives to a public GitHub release. Requires the
-`GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` repository secrets. Never create the tag by hand.
+exists), Validate (`cargo fmt --check`, `dprint check`, clippy and the tests, on Linux), and a Target job on a runner of
+each target: clippy, test, and, for a release, build and package. Then Publish, which signs `SHA256SUMS`, creates a
+GPG-signed tag `v<version>` and publishes the archives to a public GitHub release. Requires the `GPG_PRIVATE_KEY` and
+`GPG_PASSPHRASE` repository secrets. Never create the tag by hand.
