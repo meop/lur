@@ -100,17 +100,17 @@ jobs:
         shell: pwsh
         run: |
           $VERSION = "${{ needs.version.outputs.new_version }}"
-          $ARTIFACT = "lur-$VERSION-${{ matrix.artifact }}"
+          $ARTIFACT = "herald-$VERSION-${{ matrix.artifact }}"
           New-Item -ItemType Directory -Path "dist/$ARTIFACT" -Force | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/lur.exe" "dist/$ARTIFACT/"
+          Copy-Item "target/${{ matrix.target }}/release/herald.exe" "dist/$ARTIFACT/"
           Copy-Item "LICENSE" "dist/$ARTIFACT/"
           Compress-Archive -Path "dist/$ARTIFACT" -DestinationPath "dist/$ARTIFACT.zip"
       - name: Upload artifact
         if: env.RELEASE == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: lur-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}
-          path: dist/lur-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}.*
+          name: herald-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}
+          path: dist/herald-${{ needs.version.outputs.new_version }}-${{ matrix.artifact }}.*
           if-no-files-found: error
 
   publish:

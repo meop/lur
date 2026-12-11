@@ -2,8 +2,9 @@
 
 ## Files
 
-- `src/main.rs`: the sockets (IPv4 and IPv6 on 5353, shared with the os responder), joining the group on each interface,
-  and the receive loop.
+- `src/main.rs`: picks the job from the first argument.
+- `src/respond.rs`: `herald respond`: the sockets (IPv4 and IPv6 on 5353, shared with the os responder), joining the
+  group on each interface, and the receive loop.
 - `src/dns.rs`: parsing a query and building the legacy unicast reply (RFC 6762 §6.7).
 - `src/addr.rs`: this host's interfaces, and which addresses answer a given querier.
 
@@ -22,7 +23,7 @@ cargo clippy --all-targets -- -D warnings
 `dprint fmt` formats the markdown, with the settings in `dprint.json`; CI runs `dprint check`.
 
 The code builds and its tests run on Linux too, and CI's Validate job runs them there. Releases are for Windows only:
-every other OS's responder already answers these queries.
+`respond` is the only job, and every other OS's responder already answers what it does.
 
 ## Comments
 
@@ -31,15 +32,15 @@ when the reasoning stops holding. A comment is only for what no test can show.
 
 ## Keeping this file current
 
-Update this file whenever a source file is added, removed or renamed, or a convention changes. Update `README.md` when
-what lur answers, its ports or how it is run changes.
+Update this file whenever a source file is added, removed or renamed, or a convention changes. Update `README.md` when a
+job is added, or what a job answers, its ports or how it is run changes.
 
 ## Trying it on a host
 
-A test on a real host stops whatever else answers these queries there (Bonjour's `Bonjour Service`), lets `lur.exe` in
-on 5353/udp with a temporary firewall rule, and puts both back afterwards. A one-shot query is any plain DNS query sent
-to `224.0.0.251:5353` from a port other than 5353. `dig` drops the unicast reply, since it comes from the host's address
-rather than the group's, so use a client that takes a reply from any address.
+A test on a real host stops whatever else answers these queries there (Bonjour's `Bonjour Service`), lets `herald.exe`
+in on 5353/udp with a temporary firewall rule, and puts both back afterwards. A one-shot query is any plain DNS query
+sent to `224.0.0.251:5353` from a port other than 5353. `dig` drops the unicast reply, since it comes from the host's
+address rather than the group's, so use a client that takes a reply from any address.
 
 ## Publishing
 
