@@ -3,10 +3,11 @@
 Stands in for the mDNS a host or a network lacks, so `.local` names are found where they otherwise would not be. Each
 job is a subcommand; a host runs the one it needs.
 
-| job       | for                                                                  | runs on      |
-| --------- | -------------------------------------------------------------------- | ------------ |
-| `respond` | one-shot resolvers asking a Windows host for its own `.local` name   | Windows      |
-| `reflect` | guests behind a host's NAT, asking for the `.local` names of the LAN | macOS, Linux |
+| job       | for                                                                             | runs on      |
+| --------- | ------------------------------------------------------------------------------- | ------------ |
+| `respond` | one-shot resolvers asking a Windows host for its own `.local` name              | Windows      |
+| `reflect` | guests behind a host's NAT, asking for the `.local` names of the LAN            | macOS, Linux |
+| `gateway` | clients that ask only plain DNS, such as WireGuard peers, for a network's hosts | any          |
 
 ## respond
 
@@ -48,6 +49,22 @@ well as `A`.
 It runs alongside the OS responder on 5353 and never takes a datagram meant for it: each network's listener is bound to
 the group's address, and its sender is connected to the group. Interfaces are looked for again every 30 seconds, so a VM
 network that comes up later is picked up; what it opens and closes is written to stderr.
+
+## gateway
+
+```sh
+herald gateway 127.0.0.1:5354 internal eth0
+```
+
+Answers plain DNS, on UDP and TCP at the given address, for `<host>.<domain>`, with the address `<host>.local` has on
+the interface's network. It asks that network with a one-shot mDNS query (RFC 6762 §6.7) from a port of its own, and
+waits a second for a unicast answer, so a host whose responder does not answer one-shot queries is not found.
+
+- `A` for a host: its IPv4 addresses, kept at most 10 seconds; `NXDOMAIN` when nothing answers in time.
+- Any other type for a host: an empty answer.
+- Any other name: `REFUSED`. More than one question: `FORMERR`.
+
+It sits behind a DNS server that forwards the domain to it, such as CoreDNS's `forward internal 127.0.0.1:5354`.
 
 ## Releases
 

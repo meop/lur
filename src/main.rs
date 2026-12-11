@@ -4,6 +4,7 @@
 
 mod addr;
 mod dns;
+mod gateway;
 #[cfg(unix)]
 mod reflect;
 mod respond;
@@ -16,6 +17,9 @@ usage: herald <job>
   respond                       answer one-shot mdns queries for this host's name (windows)
   reflect <outside> <inside>... carry address questions for .local names from the networks behind this host's
                                 nat, by interface, out to the one it is on, and their answers back in
+  gateway <listen> <domain> <interface>
+                                answer plain dns for <host>.<domain> with the address <host>.local has on the
+                                interface's network
 ";
 
 fn main() -> ExitCode {
@@ -26,6 +30,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         ["reflect", _, _, ..] => reflect(&args[1..]),
+        ["gateway", listen, domain, iface] => {
+            if let Err(e) = gateway::run(listen, domain, iface) {
+                eprintln!("herald: gateway: {e}");
+            }
+            ExitCode::FAILURE
+        }
         ["-h" | "--help" | "help"] => {
             print!("{USAGE}");
             ExitCode::SUCCESS

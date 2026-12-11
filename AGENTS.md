@@ -7,8 +7,10 @@
   group on each interface, and the receive loop.
 - `src/reflect.rs`: `herald reflect`, unix only: each network's sockets, opened and closed as its interface comes and
   goes, and the loop carrying questions out and answers in.
-- `src/dns.rs`: parsing a query and building the legacy unicast reply (RFC 6762 §6.7); which queries and responses
-  `reflect` carries.
+- `src/gateway.rs`: `herald gateway`: the UDP and TCP servers, what each query is answered with, and the one-shot mDNS
+  lookup behind it.
+- `src/dns.rs`: parsing queries and responses; the legacy unicast reply (RFC 6762 §6.7); which queries and responses
+  `reflect` carries; the one-shot query and plain reply `gateway` uses.
 - `src/addr.rs`: this host's interfaces, by name and index, and which addresses answer a given querier.
 
 ## After every code change
@@ -27,7 +29,7 @@ cargo clippy --all-targets -- -D warnings
 
 CI's Validate job runs the tests on Linux. Releases are for every target, macOS arm64, Linux arm64 and x86_64 (musl,
 static) and Windows arm64 and x86_64, though each job is for some: `respond` is for Windows, whose responder alone
-leaves its queries unanswered, and `reflect` is unix only.
+leaves its queries unanswered, `reflect` is unix only, and `gateway` runs anywhere.
 
 ## Comments
 

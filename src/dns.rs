@@ -1,5 +1,5 @@
-//! The one-shot query a legacy resolver sends, and the unicast reply RFC 6762 §6.7 owes it; and which queries and
-//! responses a reflector carries.
+//! The one-shot query a legacy resolver sends, and the unicast reply RFC 6762 §6.7 owes it; which queries and
+//! responses a reflector carries; and the plain dns a gateway answers with what it asked mdns.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -7,6 +7,11 @@ pub const TYPE_A: u16 = 1;
 pub const TYPE_AAAA: u16 = 28;
 pub const TYPE_ANY: u16 = 255;
 const CLASS_IN: u16 = 1;
+pub const NOERROR: u16 = 0;
+pub const FORMERR: u16 = 1;
+pub const SERVFAIL: u16 = 2;
+pub const NXDOMAIN: u16 = 3;
+pub const REFUSED: u16 = 5;
 // §6.7: a legacy resolver caches what it is given, so the reply's records live no longer than this
 const LEGACY_TTL: u32 = 10;
 
@@ -20,7 +25,26 @@ pub struct Question {
 #[derive(Debug, PartialEq)]
 pub struct Query {
     pub id: u16,
+    // recursion desired, which a reply repeats
+    pub rd: bool,
     pub questions: Vec<Question>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Record {
+    pub labels: Vec<String>,
+    pub rtype: u16,
+    // without mdns's cache-flush bit, the top one
+    pub rclass: u16,
+    pub ttl: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Response {
+    pub id: u16,
+    // every answer, authority and additional record
+    pub records: Vec<Record>,
 }
 
 pub fn parse(packet: &[u8]) -> Option<Query> {
@@ -44,7 +68,42 @@ pub fn parse(packet: &[u8]) -> Option<Query> {
         });
         at = next + 4;
     }
-    Some(Query { id, questions })
+    Some(Query {
+        id,
+        rd: flags & 0x0100 != 0,
+        questions,
+    })
+}
+
+pub fn parse_response(packet: &[u8]) -> Option<Response> {
+    let header = packet.get(..12)?;
+    let flags = u16::from_be_bytes([header[2], header[3]]);
+    if flags & 0x8000 == 0 || flags & 0x7800 != 0 {
+        return None;
+    }
+    let count = |at: usize| u16::from_be_bytes([header[at], header[at + 1]]) as usize;
+    let mut at = 12;
+    for _ in 0..count(4) {
+        at = read_name(packet, at)?.1 + 4;
+    }
+    let mut records = Vec::new();
+    for _ in 0..count(6) + count(8) + count(10) {
+        let (labels, next) = read_name(packet, at)?;
+        let fixed = packet.get(next..next + 10)?;
+        let len = u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
+        records.push(Record {
+            labels,
+            rtype: u16::from_be_bytes([fixed[0], fixed[1]]),
+            rclass: u16::from_be_bytes([fixed[2], fixed[3]]) & 0x7fff,
+            ttl: u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]),
+            data: packet.get(next + 10..next + 10 + len)?.to_vec(),
+        });
+        at = next + 10 + len;
+    }
+    Some(Response {
+        id: u16::from_be_bytes([header[0], header[1]]),
+        records,
+    })
 }
 
 // a name's labels, and where the bytes after it start. a later question may point back at an earlier one's name
@@ -156,35 +215,71 @@ pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
 
 /// The host names a response gives an address for, among its answers and additional records.
 pub fn answered(packet: &[u8]) -> Option<Vec<String>> {
-    let header = packet.get(..12)?;
-    let flags = u16::from_be_bytes([header[2], header[3]]);
-    if flags & 0x8000 == 0 || flags & 0x7800 != 0 {
-        return None;
-    }
-    let count = |at: usize| u16::from_be_bytes([header[at], header[at + 1]]) as usize;
-    let mut at = 12;
-    for _ in 0..count(4) {
-        at = read_name(packet, at)?.1 + 4;
-    }
     let mut names = Vec::new();
-    for _ in 0..count(6) + count(8) + count(10) {
-        let (labels, next) = read_name(packet, at)?;
-        let fixed = packet.get(next..next + 10)?;
-        let rtype = u16::from_be_bytes([fixed[0], fixed[1]]);
-        // the top bit of a record's class is mdns's cache-flush bit
-        let rclass = u16::from_be_bytes([fixed[2], fixed[3]]) & 0x7fff;
-        let len = u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
-        packet.get(next + 10..next + 10 + len)?;
-        if rclass == CLASS_IN
-            && matches!(rtype, TYPE_A | TYPE_AAAA)
-            && let Some(name) = host_name(&labels)
+    for r in parse_response(packet)?.records {
+        if r.rclass == CLASS_IN
+            && matches!(r.rtype, TYPE_A | TYPE_AAAA)
+            && let Some(name) = host_name(&r.labels)
             && !names.contains(&name)
         {
             names.push(name);
         }
-        at = next + 10 + len;
     }
     Some(names)
+}
+
+/// A one-shot query for the address of `host`.local, as a legacy resolver sends it (RFC 6762 §6.7).
+pub fn ask(id: u16, host: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    out.extend(id.to_be_bytes());
+    out.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    write_name(&mut out, &[host.to_string(), "local".to_string()]);
+    out.extend(TYPE_A.to_be_bytes());
+    out.extend(CLASS_IN.to_be_bytes());
+    out
+}
+
+/// The addresses a reply to `ask` gives for `host`.local, with how long each may be kept.
+pub fn addresses(response: &Response, host: &str) -> Vec<(Ipv4Addr, u32)> {
+    response
+        .records
+        .iter()
+        .filter(|r| r.rtype == TYPE_A && r.rclass == CLASS_IN && is_host(&r.labels, host))
+        .filter_map(|r| {
+            Some((
+                Ipv4Addr::from(<[u8; 4]>::try_from(r.data.as_slice()).ok()?),
+                r.ttl,
+            ))
+        })
+        .collect()
+}
+
+/// A plain dns reply to `query`, its question repeated, with `rcode` and the addresses given for its name.
+pub fn answer(query: &Query, rcode: u16, addresses: &[(Ipv4Addr, u32)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512);
+    out.extend(query.id.to_be_bytes());
+    // a response, authoritative, no recursion available
+    let flags = 0x8400 | if query.rd { 0x0100 } else { 0 } | rcode;
+    out.extend(flags.to_be_bytes());
+    let question = query.questions.first();
+    out.extend(u16::from(question.is_some()).to_be_bytes());
+    let addresses = if question.is_some() { addresses } else { &[] };
+    out.extend((addresses.len() as u16).to_be_bytes());
+    out.extend([0, 0, 0, 0]);
+    if let Some(q) = question {
+        write_name(&mut out, &q.labels);
+        out.extend(q.qtype.to_be_bytes());
+        out.extend(q.qclass.to_be_bytes());
+        for (ip, ttl) in addresses {
+            write_name(&mut out, &q.labels);
+            out.extend(TYPE_A.to_be_bytes());
+            out.extend(CLASS_IN.to_be_bytes());
+            out.extend(ttl.to_be_bytes());
+            out.extend(4u16.to_be_bytes());
+            out.extend(ip.octets());
+        }
+    }
+    out
 }
 
 // a host's .local name, in lower case
