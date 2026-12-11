@@ -7,6 +7,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,16 +19,48 @@ const WAIT: Duration = Duration::from_secs(1);
 // a network's addresses come from dhcp, so a client asks again soon
 const TTL: u32 = 10;
 const TCP_IDLE: Duration = Duration::from_secs(10);
+// queries answered at once, each a thread asking mdns for up to WAIT; one past these is dropped, and its client asks
+// again
+const LOOKUPS: usize = 64;
+const CONNECTIONS: usize = 16;
+
+// a place among at most `max` taken at once, given back when dropped
+struct Slot(&'static AtomicUsize);
+
+impl Slot {
+    fn take(count: &'static AtomicUsize, max: usize) -> Option<Slot> {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Slot(count))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
+static CONNECTED: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run(listen: &str, domain: &str, iface: &str) -> io::Result<()> {
-    let udp = UdpSocket::bind(listen)?;
+    let udp = Arc::new(UdpSocket::bind(listen)?);
     let tcp = TcpListener::bind(listen)?;
-    let (domain_tcp, iface_tcp) = (domain.to_string(), iface.to_string());
+    let at: Arc<(String, String)> = Arc::new((domain.to_string(), iface.to_string()));
+    let tcp_at = Arc::clone(&at);
     thread::spawn(move || {
         for stream in tcp.incoming().flatten() {
-            let (domain, iface) = (domain_tcp.clone(), iface_tcp.clone());
+            let Some(slot) = Slot::take(&CONNECTED, CONNECTIONS) else {
+                continue;
+            };
+            let at = Arc::clone(&tcp_at);
             thread::spawn(move || {
-                let _ = serve_tcp(stream, &domain, &iface);
+                let _ = serve_tcp(stream, &at.0, &at.1);
+                drop(slot);
             });
         }
     });
@@ -35,14 +69,20 @@ pub fn run(listen: &str, domain: &str, iface: &str) -> io::Result<()> {
         let (len, from) = match udp.recv_from(&mut buf) {
             Ok(got) => got,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // windows reports an earlier send's icmp port unreachable on the next receive
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(e) => return Err(e),
         };
+        let Some(slot) = Slot::take(&LOOKING, LOOKUPS) else {
+            continue;
+        };
         let packet = buf[..len].to_vec();
-        let (udp, domain, iface) = (udp.try_clone()?, domain.to_string(), iface.to_string());
+        let (udp, at) = (Arc::clone(&udp), Arc::clone(&at));
         thread::spawn(move || {
-            if let Some(out) = reply(&packet, &domain, |host| lookup(host, &iface)) {
+            if let Some(out) = reply(&packet, &at.0, |host| lookup(host, &at.1)) {
                 let _ = udp.send_to(&out, from);
             }
+            drop(slot);
         });
     }
 }
@@ -73,8 +113,19 @@ pub fn reply(
     let [q] = &query.questions[..] else {
         return Some(dns::answer(&query, dns::FORMERR, &[]));
     };
+    let domain: Vec<&str> = domain.trim_end_matches('.').split('.').collect();
     let host = match &q.labels[..] {
-        [host, d] if d.eq_ignore_ascii_case(domain) && is_label(host) && q.qclass == 1 => host,
+        [host, rest @ ..]
+            if rest.len() == domain.len()
+                && rest
+                    .iter()
+                    .zip(&domain)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                && is_label(host)
+                && q.qclass == 1 =>
+        {
+            host
+        }
         _ => return Some(dns::answer(&query, dns::REFUSED, &[])),
     };
     // the peers have only ipv4 addresses on the tunnel
@@ -270,6 +321,38 @@ mod tests {
             .unwrap();
             assert_eq!(rcode(&out), dns::REFUSED, "{name}");
         }
+    }
+
+    #[test]
+    fn takes_a_domain_of_several_labels_with_or_without_its_dot() {
+        for domain in ["home.arpa", "Home.Arpa."] {
+            let out = reply(
+                &query("stone.home.arpa", dns::TYPE_A, false),
+                domain,
+                |_| Ok(vec![(STONE, 5)]),
+            )
+            .unwrap();
+            assert_eq!(rcode(&out), dns::NOERROR, "{domain}");
+        }
+        for name in ["stone.arpa", "stone.x.home.arpa"] {
+            let out = reply(&query(name, dns::TYPE_A, false), "home.arpa", |_| {
+                panic!("asked mdns")
+            })
+            .unwrap();
+            assert_eq!(rcode(&out), dns::REFUSED, "{name}");
+        }
+    }
+
+    #[test]
+    fn gives_up_a_slot_when_done_and_none_past_the_limit() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let a = Slot::take(&COUNT, 2).unwrap();
+        let b = Slot::take(&COUNT, 2).unwrap();
+        assert!(Slot::take(&COUNT, 2).is_none());
+        drop(a);
+        assert!(Slot::take(&COUNT, 2).is_some());
+        drop(b);
+        assert_eq!(COUNT.load(Ordering::Acquire), 0);
     }
 
     #[test]

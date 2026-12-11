@@ -23,6 +23,14 @@ usage: herald <job>
 ";
 
 fn main() -> ExitCode {
+    // no window of its own, so a task at logon opens none; run from a terminal, it writes to that terminal's
+    #[cfg(windows)]
+    // SAFETY: takes no pointers, and fails harmlessly when there is no parent console
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["respond"] => {

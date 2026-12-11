@@ -182,9 +182,12 @@ pub fn reply(query: &Query, host: &str, v4: &[Ipv4Addr], v6: &[Ipv6Addr]) -> Opt
     Some(out)
 }
 
+// reflect's, which is unix only
+#[cfg_attr(not(unix), allow(dead_code))]
 /// A query made fit to carry onto another network, and the names it asks: only when every question asks for the
-/// address of a host's `.local` name. The unicast-response bit is cleared, since a unicast answer would go to the host
-/// that carried the query, not to the one that asked it.
+/// address of a host's `.local` name, and it is not a probe. Only the questions go: the asker's known answers are
+/// records of its own network. The unicast-response bit is cleared, since a unicast answer would go to the host that
+/// carried the query, not to the one that asked it.
 pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
     let header = packet.get(..12)?;
     let flags = u16::from_be_bytes([header[2], header[3]]);
@@ -192,7 +195,9 @@ pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
         return None;
     }
     let qdcount = u16::from_be_bytes([header[4], header[5]]);
-    if qdcount == 0 {
+    // a probe claims a name with records in its authority section (RFC 6762 §8.1)
+    let nscount = u16::from_be_bytes([header[8], header[9]]);
+    if qdcount == 0 || nscount != 0 {
         return None;
     }
     let mut out = packet.to_vec();
@@ -210,9 +215,13 @@ pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
         out[next + 2] &= 0x7f;
         at = next + 4;
     }
+    out.truncate(at);
+    out[6..12].fill(0);
     Some((out, names))
 }
 
+// reflect's, which is unix only
+#[cfg_attr(not(unix), allow(dead_code))]
 /// The host names a response gives an address for, among its answers and additional records.
 pub fn answered(packet: &[u8]) -> Option<Vec<String>> {
     let mut names = Vec::new();
@@ -282,6 +291,8 @@ pub fn answer(query: &Query, rcode: u16, addresses: &[(Ipv4Addr, u32)]) -> Vec<u
     out
 }
 
+// reflect's, which is unix only
+#[cfg_attr(not(unix), allow(dead_code))]
 // a host's .local name, in lower case
 fn host_name(labels: &[String]) -> Option<String> {
     match labels {
@@ -466,6 +477,22 @@ mod tests {
         assert_eq!(carried.id, 7);
         assert!(carried.questions.iter().all(|q| q.qclass == 1));
         assert_eq!(out.len(), packet.len());
+    }
+
+    #[test]
+    fn carries_only_the_questions_and_no_probes() {
+        let mut known = query(1, &[("stone.local", TYPE_A, 1)]);
+        let questions = known.len();
+        known[7] = 1;
+        write_name(&mut known, &["stone".into(), "local".into()]);
+        known.extend([0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 64, 9]);
+        let (out, _) = carried_query(&known).unwrap();
+        assert_eq!(out.len(), questions);
+        assert_eq!(&out[6..12], &[0; 6]);
+        let mut probe = known.clone();
+        probe[7] = 0;
+        probe[9] = 1;
+        assert_eq!(carried_query(&probe), None);
     }
 
     #[test]
