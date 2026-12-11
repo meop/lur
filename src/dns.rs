@@ -222,19 +222,48 @@ pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
 
 // reflect's, which is unix only
 #[cfg_attr(not(unix), allow(dead_code))]
-/// The host names a response gives an address for, among its answers and additional records.
-pub fn answered(packet: &[u8]) -> Option<Vec<String>> {
+/// A response made fit to carry onto another network, and the host names it gives addresses for: only its address
+/// records go, for host `.local` names, each written out whole. A link-local v6 address is left out, since it names an
+/// interface of the network it was answered on. None when no record is left. The cache-flush bit is cleared: a carried
+/// answer may hold only some of a name's addresses, and must not flush the rest from a cache.
+pub fn carried_answer(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
     let mut names = Vec::new();
+    let mut records = Vec::new();
     for r in parse_response(packet)?.records {
-        if r.rclass == CLASS_IN
-            && matches!(r.rtype, TYPE_A | TYPE_AAAA)
-            && let Some(name) = host_name(&r.labels)
-            && !names.contains(&name)
-        {
+        if r.rclass != CLASS_IN {
+            continue;
+        }
+        let keep = match r.rtype {
+            TYPE_A => r.data.len() == 4,
+            TYPE_AAAA => <[u8; 16]>::try_from(r.data.as_slice())
+                .is_ok_and(|a| !Ipv6Addr::from(a).is_unicast_link_local()),
+            _ => false,
+        };
+        let Some(name) = host_name(&r.labels).filter(|_| keep) else {
+            continue;
+        };
+        if !names.contains(&name) {
             names.push(name);
         }
+        records.push(r);
     }
-    Some(names)
+    if records.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(512);
+    // id 0, a response, authoritative (RFC 6762 §18)
+    out.extend([0, 0, 0x84, 0, 0, 0]);
+    out.extend((records.len() as u16).to_be_bytes());
+    out.extend([0, 0, 0, 0]);
+    for r in records {
+        write_name(&mut out, &r.labels);
+        out.extend(r.rtype.to_be_bytes());
+        out.extend(CLASS_IN.to_be_bytes());
+        out.extend(r.ttl.to_be_bytes());
+        out.extend((r.data.len() as u16).to_be_bytes());
+        out.extend(&r.data);
+    }
+    Some((out, names))
 }
 
 /// A one-shot query for the address of `host`.local, as a legacy resolver sends it (RFC 6762 §6.7).
@@ -521,17 +550,41 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_hosts_a_response_gives_addresses_for() {
+    fn carries_a_responses_addresses_alone() {
+        let lan6 = [0x26, 0, 0x17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2e];
+        let mut link6 = [0u8; 16];
+        link6[..2].copy_from_slice(&[0xfe, 0x80]);
+        link6[15] = 1;
         let packet = response(
             &[],
             &[
                 ("Stone.local", TYPE_A, 0x8001, &[192, 168, 0, 46]),
-                ("stone.local", TYPE_AAAA, 0x8001, &[0; 16]),
+                ("stone.local", TYPE_AAAA, 0x8001, &lan6),
+                ("stone.local", TYPE_AAAA, 0x8001, &link6),
                 ("_delish._udp.local", 12, 1, &[0]),
                 ("glass.local", TYPE_A, 1, &[192, 168, 0, 47]),
+                ("glass.local", TYPE_A, 1, &[1, 2, 3]),
             ],
         );
-        assert_eq!(answered(&packet).unwrap(), ["stone.local", "glass.local"]);
+        let (out, names) = carried_answer(&packet).unwrap();
+        assert_eq!(names, ["stone.local", "glass.local"]);
+        let carried = parse_response(&out).unwrap();
+        assert_eq!(carried.id, 0);
+        let kept: Vec<(u16, &[u8])> = carried
+            .records
+            .iter()
+            .map(|r| (r.rtype, r.data.as_slice()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (TYPE_A, &[192, 168, 0, 46][..]),
+                (TYPE_AAAA, &lan6[..]),
+                (TYPE_A, &[192, 168, 0, 47][..]),
+            ]
+        );
+        // no record keeps the cache-flush bit: none of the carried bytes is the class 0x8001
+        assert!(out[12..].windows(2).all(|w| w != [0x80, 0x01]));
     }
 
     #[test]
@@ -540,15 +593,20 @@ mod tests {
             &["stone.local"],
             &[("stone.local", TYPE_A, 1, &[1, 2, 3, 4])],
         );
-        assert_eq!(answered(&packet).unwrap(), ["stone.local"]);
-        assert_eq!(answered(&query(1, &[("stone.local", TYPE_A, 1)])), None);
+        assert_eq!(carried_answer(&packet).unwrap().1, ["stone.local"]);
+        assert_eq!(
+            carried_answer(&query(1, &[("stone.local", TYPE_A, 1)])),
+            None
+        );
+        let none = response(&[], &[("_delish._udp.local", 12, 1, &[0])]);
+        assert_eq!(carried_answer(&none), None);
     }
 
     #[test]
     fn refuses_a_response_cut_short() {
         let packet = response(&[], &[("stone.local", TYPE_A, 1, &[1, 2, 3, 4])]);
         for len in 0..packet.len() {
-            assert_eq!(answered(&packet[..len]), None, "{len}");
+            assert_eq!(carried_answer(&packet[..len]), None, "{len}");
         }
     }
 

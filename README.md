@@ -41,10 +41,12 @@ any other.
 
 The first interface is the network this host is on; the rest are the networks behind it. A question is carried only when
 every question in it asks for the address (`A`, `AAAA` or `ANY`) of a `<host>.local` name, with its unicast-response bit
-cleared so the answer comes back by multicast; service browsing and everything else stays where it is. A response from
-outside is carried in, unchanged, to the networks that asked for a name it gives an address for in the last 3 seconds.
-Nothing goes the other way: a guest's address means nothing outside its NAT. IPv4 only, which carries `AAAA` answers as
-well as `A`.
+cleared so the answer comes back by multicast; service browsing and everything else stays where it is. Questions go out
+over IPv4 and, when the first interface has IPv6, over IPv6 as well: some responders (systemd-resolved) answer only with
+the addresses of the family they were asked over. A response from outside is carried in over IPv4, to the networks that
+asked for a name it gives an address for in the last 3 seconds, with only its `A` and `AAAA` records, less any
+link-local IPv6 address. Nothing goes the other way: a guest's address means nothing outside its NAT. IPv4 only, which
+carries `AAAA` answers as well as `A`.
 
 It runs alongside the OS responder on 5353 and never takes a datagram meant for it: each network's listener is bound to
 the group's address, and its sender is connected to the group. Interfaces are looked for again every 30 seconds, so a VM

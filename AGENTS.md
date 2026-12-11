@@ -6,7 +6,7 @@
 - `src/respond.rs`: `herald respond`: the sockets (IPv4 and IPv6 on 5353, shared with the os responder), joining the
   group on each interface, and the receive loop.
 - `src/reflect.rs`: `herald reflect`, unix only: each network's sockets, opened and closed as its interface comes and
-  goes, and the loop carrying questions out and answers in.
+  goes, the outside network's IPv6 pair, and the loop carrying questions out and answers in.
 - `src/gateway.rs`: `herald gateway`: the UDP and TCP servers, what each query is answered with, and the one-shot mDNS
   lookup behind it.
 - `src/dns.rs`: parsing queries and responses; the legacy unicast reply (RFC 6762 §6.7); which queries and responses
