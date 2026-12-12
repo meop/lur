@@ -48,6 +48,11 @@ in on 5353/udp with a temporary firewall rule, and puts both back afterwards. A 
 sent to `224.0.0.251:5353` from a port other than 5353. `dig` drops the unicast reply, since it comes from the host's
 address rather than the group's, so use a client that takes a reply from any address.
 
+CI uses `ubuntu-latest`, `macos-latest` and `windows-latest` for the native x64/Apple Silicon jobs. Linux ARM64 uses
+`ubuntu-26.04-arm`, and Windows ARM64 uses `windows-11-arm`, because these architectures have no standard floating
+latest label. Linux releases remain statically linked against musl, so the runner does not establish a glibc runtime
+requirement.
+
 ## Publishing
 
 To cut a release: bump `version` in `Cargo.toml`, in the commit with the change it releases, and push to `main`. A
