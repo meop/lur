@@ -1,6 +1,5 @@
-// answers a one-shot mdns query for this host's name from the querier's own port, as RFC 6762 §6.7 asks: windows'
-// own responder answers it only by multicast, which such a querier never hears. full mdns queriers, from 5353, are
-// left to the os responder
+// answers a one-shot mdns query to the querier's own port, as RFC 6762 §6.7 asks: windows' own responder answers it
+// only by multicast, which such a querier never hears
 use crate::{addr, dns};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;

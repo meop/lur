@@ -1,5 +1,5 @@
-//! The one-shot query a legacy resolver sends, and the unicast reply RFC 6762 §6.7 owes it; which queries and
-//! responses a reflector carries; and the plain dns a gateway answers with what it asked mdns.
+//! Legacy one-shot queries and their RFC 6762 §6.7 replies, queries and responses carried between networks, and
+//! plain dns replies.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -184,10 +184,9 @@ pub fn reply(query: &Query, host: &str, v4: &[Ipv4Addr], v6: &[Ipv6Addr]) -> Opt
 
 // reflect's, which is unix only
 #[cfg_attr(not(unix), allow(dead_code))]
-/// A query made fit to carry onto another network, and the names it asks: only when every question asks for the
-/// address of a host's `.local` name, and it is not a probe. Only the questions go: the asker's known answers are
-/// records of its own network. The unicast-response bit is cleared, since a unicast answer would go to the host that
-/// carried the query, not to the one that asked it.
+/// A query fit to carry onto another network, and the names it asks; none unless every question asks a host `.local`
+/// address and it is not a probe. Known answers are dropped: they are records of the asker's own network. The
+/// unicast-response bit is cleared, since a unicast answer would reach the carrier, not the asker.
 pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
     let header = packet.get(..12)?;
     let flags = u16::from_be_bytes([header[2], header[3]]);
@@ -222,10 +221,9 @@ pub fn carried_query(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
 
 // reflect's, which is unix only
 #[cfg_attr(not(unix), allow(dead_code))]
-/// A response made fit to carry onto another network, and the host names it gives addresses for: only its address
-/// records go, for host `.local` names, each written out whole. A link-local v6 address is left out, since it names an
-/// interface of the network it was answered on. None when no record is left. The cache-flush bit is cleared: a carried
-/// answer may hold only some of a name's addresses, and must not flush the rest from a cache.
+/// A response fit to carry onto another network, and the host names it gives addresses for; none when no address
+/// record is left. A link-local v6 address names an interface of the network it was answered on, so it is left out. The
+/// cache-flush bit is cleared: a carried answer may hold only some of a name's addresses.
 pub fn carried_answer(packet: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
     let mut names = Vec::new();
     let mut records = Vec::new();
@@ -583,7 +581,6 @@ mod tests {
                 (TYPE_A, &[192, 168, 0, 47][..]),
             ]
         );
-        // no record keeps the cache-flush bit: none of the carried bytes is the class 0x8001
         assert!(out[12..].windows(2).all(|w| w != [0x80, 0x01]));
     }
 

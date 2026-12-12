@@ -1,6 +1,5 @@
-// carries the address questions of networks behind this host's nat, such as a vm host's shared network, out to the
-// network the host is on, and the answers back in. mdns is link-local, so a guest's question for a lan host's .local
-// name never leaves the guest network by itself, while a connection the guest makes to the answer does.
+// carries the address questions of networks behind this host's nat out to the network the host is on, and the answers
+// back in: mdns is link-local, so they never leave a network by themselves.
 //
 // the os responder holds 5353 too, and a unicast datagram to a shared port goes to one socket only: the one bound
 // first, whatever interface either is bound to (measured on macos). so no socket here can take one. each network's
@@ -217,8 +216,6 @@ pub fn run(names: &[String]) -> io::Result<()> {
     }
 }
 
-// opens a network's sockets when its interface has come up, or changed index or address, and closes them when it has
-// gone
 fn refresh(slot: &mut Option<Link>, name: &str, ifaces: &[addr::Iface]) {
     let now = ifaces
         .iter()
@@ -241,8 +238,7 @@ fn refresh(slot: &mut Option<Link>, name: &str, ifaces: &[addr::Iface]) {
     }
 }
 
-// opens the v6 sockets of the network this host is on when its interface has come up with a v6 address, or changed
-// index, and closes them when it has gone. they are an addition: without them, v4 goes on alone
+// without v6 sockets, v4 goes on alone
 fn refresh6(slot: &mut Option<Link6>, name: &str, ifaces: &[addr::Iface]) {
     let now = ifaces
         .iter()

@@ -1,5 +1,4 @@
-// stands in for the mdns a host or a network lacks: each job is its own subcommand, run by whatever starts the host's
-// services
+// stands in for the mdns a host or a network lacks
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addr;

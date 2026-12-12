@@ -1,5 +1,5 @@
-// answers plain dns for <host>.<domain> with the address <host>.local has on an interface's network, so a client that
-// cannot ask mdns there, such as a wireguard peer, finds that network's hosts by name
+// answers plain dns for <host>.<domain> with the address <host>.local has on an interface's network, for clients that
+// cannot ask mdns there
 
 use crate::{addr, dns};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -156,7 +156,7 @@ fn is_label(label: &str) -> bool {
         && !label.ends_with('-')
 }
 
-// asks the network on iface for host.local, from a port of its own, as a one-shot resolver does
+// from a port of its own, as a one-shot resolver asks
 fn lookup(host: &str, iface: &str) -> io::Result<Vec<(Ipv4Addr, u32)>> {
     let ip = addr::ifaces()
         .into_iter()
