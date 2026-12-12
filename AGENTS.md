@@ -15,8 +15,6 @@
 
 ## After every code change
 
-Run all five, and do not skip any:
-
 ```sh
 cargo build --release
 cargo test
@@ -25,21 +23,9 @@ dprint fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-`dprint fmt` formats the markdown, with the settings in `dprint.json`; CI runs `dprint check`.
-
 CI's Validate job runs the tests on Linux. Releases are for every target, macOS arm64, Linux arm64 and x86_64 (musl,
 static) and Windows arm64 and x86_64, though each job is for some: `respond` is for Windows, whose responder alone
 leaves its queries unanswered, `reflect` is unix only, and `gateway` runs anywhere.
-
-## Comments
-
-No comment explains why code does what it does where a unit test can show it: the test is the explanation, and it fails
-when the reasoning stops holding. A comment is only for what no test can show.
-
-## Keeping this file current
-
-Update this file whenever a source file is added, removed or renamed, or a convention changes. Update `README.md` when a
-job is added, or what a job answers, its ports or how it is run changes.
 
 ## Trying it on a host
 
@@ -55,11 +41,9 @@ requirement.
 
 ## Publishing
 
-To cut a release: bump `version` in `Cargo.toml`, in the commit with the change it releases, and push to `main`. A
-version with a pre-release part (`0.1.0-rc.1`) is published as a GitHub prerelease; one without, as a release.
+To cut a release: bump `version` in `Cargo.toml` and push to `main`.
 
 The CI pipeline (`.github/workflows/pipeline.yaml`) runs: Version check (skips the release steps if `v<version>` already
 exists), Validate (`cargo fmt --check`, `dprint check`, clippy and the tests, on Linux), and a Target job on a runner of
 each target: clippy, test, and, for a release, build and package. Then Publish, which signs `SHA256SUMS`, creates a
-GPG-signed tag `v<version>` and publishes the archives to a public GitHub release. Requires the `GPG_PRIVATE_KEY` and
-`GPG_PASSPHRASE` repository secrets. Never create the tag by hand.
+GPG-signed tag `v<version>` and publishes the archives to a public GitHub release.
